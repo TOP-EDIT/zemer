@@ -13,12 +13,16 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.cache.Cache
 import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import app.kreate.android.Preferences
 import app.kreate.android.R
+import app.kreate.android.utils.ConnectivityUtils
 import app.kreate.database.models.PersistentQueue
+import app.kreate.di.CacheType
+import app.kreate.di.clearCachedStreamUrlOf
 import it.fast4x.rimusic.Database
 import it.fast4x.rimusic.enums.NotificationButtons
 import it.fast4x.rimusic.enums.QueueLoopType
@@ -33,6 +37,7 @@ import it.fast4x.rimusic.utils.playNext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,6 +59,7 @@ class ExoPlayerListener(
 ): Player.Listener, KoinComponent {
 
     private val context: Context by inject()
+    private val cache: Cache by inject( CacheType.CACHE )
 
     private var volumeNormalizationJob: Job = Job()
     private var errorTimestamp = 0L
@@ -171,7 +177,10 @@ class ExoPlayerListener(
             Toaster.e( errMsg, Toast.LENGTH_LONG )
     }
 
-    override fun onPlayWhenReadyChanged( playWhenReady: Boolean, reason: Int ) = saveQueueToDatabase()
+    override fun onPlayWhenReadyChanged( playWhenReady: Boolean, reason: Int ) {
+        saveQueueToDatabase()
+        watchLoading()
+    }
 
     override fun onRepeatModeChanged( repeatMode: Int ) {
         updateMediaControl( context, this.player )
@@ -181,6 +190,7 @@ class ExoPlayerListener(
     override fun onMediaItemTransition( mediaItem: MediaItem?, reason: Int ) {
         if ( player.playerError != null ) player.prepare()
 
+        watchLoading()
         loadFromRadio(reason)
         onMediaTransition( mediaItem )
     }
@@ -201,8 +211,101 @@ class ExoPlayerListener(
         }
     }
 
+    //<editor-fold desc="Music+: recovery">
+    private val recoveryScope = CoroutineScope( Dispatchers.Main )
+    private var stuckJob: Job? = null
+    private var recoverId = ""
+    private var recoverCount = 0
+    private var recoverAt = 0L
+    private var failedInRow = 0
+
+    /**
+     * Try the current song again: with a new address, and the second time also without the part
+     * that is already saved (it may belong to another format of the song).
+     * @return false when it was tried twice in the last minute
+     */
+    @MainThread
+    private fun recover( badData: Boolean ): Boolean {
+        val id = player.currentMediaItem?.mediaId ?: return false
+        val now = System.currentTimeMillis()
+        if( id != recoverId || now - recoverAt > 60_000L ) recoverCount = 0
+        if( recoverCount >= 2 ) return false
+        recoverId = id
+        recoverAt = now
+        recoverCount++
+
+        clearCachedStreamUrlOf( id )
+        val position = player.currentPosition
+        val index = player.currentMediaItemIndex
+        val dropSaved = badData || recoverCount == 2
+        player.stop()
+        recoveryScope.launch {
+            if( dropSaved ) withContext( Dispatchers.IO ) {
+                runCatching { cache.removeResource( id ) }
+            }
+            if( player.currentMediaItem?.mediaId != id ) return@launch
+            player.seekTo( index, position )
+            player.prepare()
+        }
+        return true
+    }
+
+    /** The song can't be played: go on to the next one, but not through a whole list of failures. */
+    @MainThread
+    private fun giveUp() {
+        failedInRow++
+        if( failedInRow <= 3 && player.hasNextMediaItem() ) player.playNext()
+        else player.stop()
+    }
+
+    /** "Loading" with nothing arriving for 20 seconds counts as an error. */
+    @MainThread
+    private fun watchLoading() {
+        stuckJob?.cancel()
+        if( player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady ) return
+        stuckJob = recoveryScope.launch {
+            var had = player.totalBufferedDuration
+            while( true ) {
+                delay( 20.seconds )
+                if( player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady ) return@launch
+                val has = player.totalBufferedDuration
+                if( has <= had ) break
+                had = has
+            }
+            if( !ConnectivityUtils.isAvailable.value ) {
+                waitForNetwork()
+                return@launch
+            }
+            if( !recover( false ) ) {
+                printErrorMessage( context.getString( R.string.error_unknown ) )
+                giveUp()
+            }
+        }
+    }
+
+    @MainThread
+    private fun waitForNetwork() {
+        printErrorMessage( context.getString( R.string.no_connection ) )
+        player.stop() // idle, so the service loads it again when the network is back
+        waitingForNetwork.value = true
+    }
+
+    override fun onPlaybackStateChanged( playbackState: Int ) = watchLoading()
+
+    override fun onIsPlayingChanged( isPlaying: Boolean ) {
+        if( isPlaying ) failedInRow = 0
+    }
+    //</editor-fold>
+
     override fun onPlayerError( error: PlaybackException ) {
         val rootCause = traverseErrorStack( error )
+
+        // Music+: no network -> go on by itself when it is back; anything else -> try again first
+        if( rootCause is NoInternetException || !ConnectivityUtils.isAvailable.value ) {
+            waitForNetwork()
+            return
+        }
+        if( recover( error.errorCode in 3000..3999 ) ) return
 
         when( rootCause ) {
             is PlayableFormatNotFoundException -> context.getString( R.string.error_couldn_t_find_a_playable_audio_format )
@@ -212,10 +315,7 @@ class ExoPlayerListener(
             else -> rootCause.message ?: context.getString( R.string.error_unknown )
         }.also( ::printErrorMessage )
 
-        // TODO: Add additional recovery step if type of error allows it
-
-        if ( Preferences.PLAYBACK_SKIP_ON_ERROR.value && player.hasNextMediaItem() )
-            player.playNext()
+        giveUp()
     }
 
     override fun onEvents(player: Player, events: Player.Events) {

@@ -80,7 +80,7 @@ fun MusicPlusHome(
         .collectAsState( emptyList(), Dispatchers.IO )
 
     val recent = remember( recentAll ) {
-        recentAll.filter { !MenOnly.blocked( it.cleanTitle(), it.cleanArtistsText() ) }.take( 8 )
+        recentAll.filter { !MenOnly.blocked( it.cleanTitle(), it.cleanArtistsText(), it.id ) }.take( 8 )
     }
     val singers = remember( following, mostPlayed ) {
         ( following + mostPlayed ).distinctBy { it.id }

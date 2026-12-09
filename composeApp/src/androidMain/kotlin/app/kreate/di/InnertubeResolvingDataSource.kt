@@ -37,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.MissingFieldException
@@ -57,6 +58,8 @@ import kotlin.time.Duration.Companion.seconds
 
 private const val METHOD_ANDROID = 1
 private const val METHOD_IOS = 2
+private const val EXTRACT_TIMEOUT_MS = 25_000L
+private val networkGeneration = java.util.concurrent.atomic.AtomicInteger()
 
 /**
  * Store id of song just added to the database.
@@ -309,8 +312,13 @@ private fun getPlayableUrl( songId: String ): ExtractedStream = runBlocking( Dis
     }
 
     val audioQuality by Preferences.AUDIO_QUALITY
-    InnerTubeX.extractStream( songId, audioQuality )
-              .also { cachedStreamUrl[songId] = it }
+    // Music+: never wait forever for the song's address, the player's recovery tries again
+    val generation = networkGeneration.get()
+    val stream = withTimeoutOrNull( EXTRACT_TIMEOUT_MS ) { InnerTubeX.extractStream( songId, audioQuality ) }
+        ?: throw UnplayableException( "timeout" )
+    // An address made on the previous network is not kept: YouTube ties it to that network
+    if( generation == networkGeneration.get() ) cachedStreamUrl[songId] = stream
+    stream
 }
 //</editor-fold>
 
@@ -338,6 +346,12 @@ fun Scope.resolveInnertubeMedia( dataSpec: DataSpec ): DataSpec {
  */
 fun clearCachedStreamUrlOf( songId: String ): Boolean =
     cachedStreamUrl.remove( songId ) != null
+
+/** Music+: the phone moved to another network, so every address we hold may be refused. */
+fun clearCachedStreamUrls() {
+    networkGeneration.incrementAndGet()
+    cachedStreamUrl.clear()
+}
 
 private data class StreamCache(
     val cpn: String,

@@ -157,7 +157,9 @@ object ArtistItem: Visual(), MultiplatformItem {
         onClick: () -> Unit = {},
         onLongClick: () -> Unit = {}
     ) =
-        Structure(
+        // Music+: a blocked singer is not shown at all
+        if( app.kreate.android.utils.MenOnly.blocked( null, artist.cleanName() ) ) Unit
+        else Structure(
             widthDp = sizeDp.width,
             modifier = modifier,
             thumbnail = {

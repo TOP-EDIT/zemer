@@ -1,7 +1,11 @@
 package app.kreate.android.utils
 
 import android.content.Context
+import android.database.ContentObserver
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONObject
 import java.util.Locale
 
 /**
@@ -39,12 +43,23 @@ object MenOnly {
 
     @Volatile private var on = false
     @Volatile private var names: List<String> = emptyList()
+    /** Songs and singers this customer asked to block (KosherSafe portal), whatever [on] is. */
+    private class Block( val id: String, val artists: List<String>, val titles: List<String> )
+    @Volatile private var blocks: List<Block> = emptyList()
     @Volatile private var loadedAt = 0L
     @Volatile private var app: Context? = null
 
     fun init( context: Context ) {
         app = context.applicationContext
         load() // a quick local question to KosherSafe
+        try { // KosherSafe tells when the store changed something
+            context.applicationContext.contentResolver.registerContentObserver( URI, false,
+                object : ContentObserver( Handler( Looper.getMainLooper() ) ) {
+                    override fun onChange( selfChange: Boolean ) {
+                        Thread( { load() }, "menonly" ).start()
+                    }
+                } )
+        } catch( e: Exception ) { /* no KosherSafe: nothing to follow */ }
     }
 
     private fun load() {
@@ -57,12 +72,53 @@ object MenOnly {
                     val extra = cur.getString( 1 ).orEmpty()
                         .split( ',' ).map { it.trim() }.filter { it.isNotEmpty() }
                     names = ( BUILT_IN + extra ).map { norm( it ) }.distinct()
+                    blocks = if( cur.columnCount > 2 ) parse( cur.getString( 2 ).orEmpty() ) else emptyList()
                     return
                 }
             }
             on = false
+            blocks = emptyList()
         } catch( e: Exception ) {
             on = false // no KosherSafe (or an older one): off
+            blocks = emptyList()
+        }
+    }
+
+    /** {"key":{"kind":"song"|"artist","id":..,"artist":..,"artist2":..,"title":..,"title2":..}} */
+    private fun parse( json: String ): List<Block> {
+        if( json.isBlank() ) return emptyList()
+        val o = JSONObject( json )
+        return o.keys().asSequence().mapNotNull { k ->
+            val b = o.optJSONObject( k ) ?: return@mapNotNull null
+            fun words( vararg f: String ) = f.map { plain( b.optString( it ) ) }.filter { it.length > 1 }.distinct()
+            val artists = words( "artist", "artist2" )
+            if( b.optString( "kind" ) == "artist" )
+                if( artists.isEmpty() ) null else Block( "", artists, emptyList() )
+            else
+                Block( b.optString( "id" ), artists, words( "title", "title2" ) )
+                    .takeIf { it.id.isNotEmpty() || ( it.artists.isNotEmpty() && it.titles.isNotEmpty() ) }
+        }.toList()
+    }
+
+    /** Letters and digits only, so "Song (Live)" and "Song - Live" read the same. */
+    private fun plain( s: String ) =
+        s.lowercase( Locale.ROOT ).replace( Regex( "[\\u0591-\\u05C7'\"׳״’]" ), "" )
+            .replace( Regex( "[^\\p{L}\\p{N}]+" ), " " ).trim()
+
+    /**
+     * A blocked singer: named among the artists, or in the title ("feat. ...").
+     * A blocked song: the very same recording, or the same title together with the same singer.
+     * A title alone never blocks, so another singer's song of the same name stays.
+     */
+    private fun customerBlocked( id: String?, title: String?, artists: String? ): Boolean {
+        val list = blocks
+        if( list.isEmpty() ) return false
+        val a = plain( artists.orEmpty() )
+        val t = plain( title.orEmpty() )
+        return list.any { b ->
+            val singer = b.artists.any { hasWord( a, it ) || hasWord( t, it ) }
+            if( b.titles.isEmpty() && b.id.isEmpty() ) singer
+            else ( b.id.isNotEmpty() && b.id == id ) || ( singer && b.titles.any { hasWord( t, it ) } )
         }
     }
 
@@ -89,8 +145,9 @@ object MenOnly {
     }
 
     /** True when this song should not be shown or played on this phone. */
-    fun blocked( title: String?, artists: String? ): Boolean {
+    fun blocked( title: String?, artists: String?, id: String? = null ): Boolean {
         refreshIfOld()
+        if( customerBlocked( id, title, artists ) ) return true
         if( !on ) return false
         val a = norm( artists.orEmpty() )
         val t = norm( title.orEmpty() )

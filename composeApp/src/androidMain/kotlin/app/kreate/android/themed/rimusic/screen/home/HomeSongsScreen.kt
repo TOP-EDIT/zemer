@@ -155,7 +155,7 @@ fun HomeSongsScreen(
                 // Music+: songs hidden by "only male singers" are not counted
                 HeaderInfo(
                     itemsOnDisplayState.count {
-                        !app.kreate.android.utils.MenOnly.blocked( it.cleanTitle(), it.cleanArtistsText() )
+                        !app.kreate.android.utils.MenOnly.blocked( it.cleanTitle(), it.cleanArtistsText(), it.id )
                     }.toString(),
                     R.drawable.musical_notes
                 )

@@ -32,7 +32,7 @@ object ConnectivityUtils: ConnectivityManager.NetworkCallback() {
     override fun onAvailable( network: Network ) {
         super.onAvailable( network )
 
-        _networks.add( network )
+        if( _networks.add( network ) ) app.kreate.di.clearCachedStreamUrls()
         _isAvailable.update { true }
     }
 
@@ -47,6 +47,7 @@ object ConnectivityUtils: ConnectivityManager.NetworkCallback() {
         super.onLost( network )
 
         _networks.remove( network )
+        app.kreate.di.clearCachedStreamUrls()
         _isAvailable.update { _networks.isNotEmpty() }
     }
 

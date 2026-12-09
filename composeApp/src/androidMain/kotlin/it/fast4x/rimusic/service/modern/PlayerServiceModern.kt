@@ -199,6 +199,8 @@ class PlayerServiceModern:
                 if (isAvailable && waitingForNetwork.value) {
                     waitingForNetwork.value = false
                     withContext( Dispatchers.Main ) {
+                        // Music+: after an error the player is idle and must load again
+                        if( player.playbackState == Player.STATE_IDLE ) player.prepare()
                         player.play()
                     }
                 }

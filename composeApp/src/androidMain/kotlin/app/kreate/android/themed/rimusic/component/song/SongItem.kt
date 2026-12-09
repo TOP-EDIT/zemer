@@ -424,7 +424,7 @@ object SongItem: Visual() {
         onClick: () -> Unit = {}
     ) {
         // Music+: on a "men only" phone, a female singer's song is not shown at all
-        if( app.kreate.android.utils.MenOnly.blocked( song.cleanTitle(), song.cleanArtistsText() ) ) return
+        if( app.kreate.android.utils.MenOnly.blocked( song.cleanTitle(), song.cleanArtistsText(), song.id ) ) return
 
         Structure(
             thumbnail = {
