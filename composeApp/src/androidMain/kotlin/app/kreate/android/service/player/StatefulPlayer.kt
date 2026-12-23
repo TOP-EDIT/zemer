@@ -39,6 +39,9 @@ interface StatefulPlayer : ExoPlayer {
         endpoint: NavigationEndpoint.Endpoint.Watch? = null
     )
 
+    /** Music+: idle, but "play" stays on: [stop] also pauses, and the song would not go on by itself. */
+    fun stopLoading()
+
     fun stopRadio()
 
     /**

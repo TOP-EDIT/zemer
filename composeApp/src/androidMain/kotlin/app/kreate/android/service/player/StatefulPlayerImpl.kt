@@ -463,6 +463,8 @@ class StatefulPlayerImpl(private val player: ExoPlayer) :
 
     override fun getAudioSessionId(): Int = player.audioSessionId
 
+    override fun stopLoading() = player.stop()
+
     override fun stop() {
         pause()
 

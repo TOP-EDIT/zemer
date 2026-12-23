@@ -357,11 +357,9 @@ fun Thumbnail(
                     )
                 }
 
-                var errorCounter by remember { mutableIntStateOf(0) }
-
-                if (error != null) {
-                    errorCounter = errorCounter.plus(1)
-                    if (errorCounter < 3) {
+                // Music+: once for each error. A counter here redrew the screen without end
+                androidx.compose.runtime.LaunchedEffect( error ) {
+                    if (error != null) {
                         Logger.e( error?.cause?.cause ) { "Playback error" }
                         Toaster.e(
                             if (currentWindow.mediaItem.isLocal)
@@ -380,7 +378,7 @@ fun Thumbnail(
                             }
                         )
                     //    player.seekToNext()
-                    } else errorCounter = 0
+                    }
                 }
             }
             /*

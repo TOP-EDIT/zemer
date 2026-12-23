@@ -32,6 +32,7 @@ import it.fast4x.rimusic.service.NoInternetException
 import it.fast4x.rimusic.service.PlayableFormatNotFoundException
 import it.fast4x.rimusic.service.UnknownException
 import it.fast4x.rimusic.service.UnplayableException
+import it.fast4x.rimusic.utils.isNetworkAvailable
 import it.fast4x.rimusic.utils.mediaItems
 import it.fast4x.rimusic.utils.playNext
 import kotlinx.coroutines.CoroutineScope
@@ -238,7 +239,7 @@ class ExoPlayerListener(
         val position = player.currentPosition
         val index = player.currentMediaItemIndex
         val dropSaved = badData || recoverCount == 2
-        player.stop()
+        player.stopLoading()
         recoveryScope.launch {
             if( dropSaved ) withContext( Dispatchers.IO ) {
                 runCatching { cache.removeResource( id ) }
@@ -286,8 +287,38 @@ class ExoPlayerListener(
     @MainThread
     private fun waitForNetwork() {
         printErrorMessage( context.getString( R.string.no_connection ) )
-        player.stop() // idle, so the service loads it again when the network is back
+        player.stopLoading() // idle, so the service loads it again when the network is back
         waitingForNetwork.value = true
+
+        // The system's "network is back" can be missed (it goes out late, or the network never quite
+        // left): so also try by ourselves, less and less often, as long as the customer wants it to play
+        val id = player.currentMediaItem?.mediaId
+        networkJob?.cancel()
+        networkJob = recoveryScope.launch {
+            val wait = if( System.currentTimeMillis() - networkRetryAt < 90_000L ) minOf( networkWait * 2, 30 ) else 3
+            networkWait = wait
+            do delay( wait.seconds ) while( !isNetworkAvailable( context ) )
+            if( player.playbackState != Player.STATE_IDLE || !player.playWhenReady
+                || player.currentMediaItem?.mediaId != id ) return@launch
+            waitingForNetwork.value = false
+            networkRetryAt = System.currentTimeMillis()
+            id?.let( ::clearCachedStreamUrlOf )
+            player.prepare()
+        }
+    }
+
+    private var networkJob: Job? = null
+    private var networkWait = 3
+    private var networkRetryAt = 0L
+
+    /** The connection failed, not the song: worth waiting for, never a reason to give the song up. */
+    private fun isNetworkTrouble( error: PlaybackException ): Boolean {
+        if( error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+            || error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ) return true
+        return generateSequence<Throwable>( error ) { it.cause }.take( 12 ).any {
+            it is NoInternetException || it is java.net.UnknownHostException || it is java.net.SocketException
+                || it is java.nio.channels.UnresolvedAddressException
+        }
     }
 
     override fun onPlaybackStateChanged( playbackState: Int ) = watchLoading()
@@ -301,7 +332,7 @@ class ExoPlayerListener(
         val rootCause = traverseErrorStack( error )
 
         // Music+: no network -> go on by itself when it is back; anything else -> try again first
-        if( rootCause is NoInternetException || !ConnectivityUtils.isAvailable.value ) {
+        if( isNetworkTrouble( error ) || !isNetworkAvailable( context ) || !ConnectivityUtils.isAvailable.value ) {
             waitForNetwork()
             return
         }

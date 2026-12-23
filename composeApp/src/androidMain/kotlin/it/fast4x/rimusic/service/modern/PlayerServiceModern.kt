@@ -201,7 +201,7 @@ class PlayerServiceModern:
                     withContext( Dispatchers.Main ) {
                         // Music+: after an error the player is idle and must load again
                         if( player.playbackState == Player.STATE_IDLE ) player.prepare()
-                        player.play()
+                        if( player.playWhenReady ) player.play() // not when the customer paused meanwhile
                     }
                 }
             }

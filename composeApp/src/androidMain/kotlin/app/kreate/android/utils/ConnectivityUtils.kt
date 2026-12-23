@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.update
 object ConnectivityUtils: ConnectivityManager.NetworkCallback() {
 
     private val _networks = ConcurrentSet<Network>()
+    private val _addresses = java.util.concurrent.ConcurrentHashMap<Network, List<java.net.InetAddress>>()
     private val _isAvailable = MutableStateFlow(false)
     private val _isMetered = MutableStateFlow(false)
 
@@ -47,8 +48,18 @@ object ConnectivityUtils: ConnectivityManager.NetworkCallback() {
         super.onLost( network )
 
         _networks.remove( network )
+        _addresses.remove( network )?.let { gone ->
+            // closing a secure connection writes to it, so never on the main thread
+            kotlin.concurrent.thread { app.kreate.di.LiveSockets.closeFrom( gone ) }
+        }
         app.kreate.di.clearCachedStreamUrls()
         _isAvailable.update { _networks.isNotEmpty() }
+    }
+
+    override fun onLinkPropertiesChanged( network: Network, linkProperties: android.net.LinkProperties ) {
+        super.onLinkPropertiesChanged( network, linkProperties )
+
+        _addresses[network] = linkProperties.linkAddresses.map { it.address }
     }
 
     override fun onCapabilitiesChanged( network: Network, networkCapabilities: NetworkCapabilities ) {

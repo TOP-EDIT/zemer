@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,10 +77,8 @@ fun PlayerError(
 
     val formatUnsupported = stringResource(R.string.error_file_unsupported_format)
 
-    var errorCounter = 0
-    errorCounter = errorCounter.plus(1)
-
-    if (errorCounter < 2) {
+    // Music+: once for each error, not every time the screen is drawn
+    LaunchedEffect( error ) {
         Logger.e( error.cause?.cause, "PlaybackErrorHandler" ) { "Playback error" }
         Toaster.w(
             if (player.currentWindow?.mediaItem?.isLocal == true)

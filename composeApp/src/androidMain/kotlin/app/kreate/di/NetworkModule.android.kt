@@ -107,6 +107,8 @@ actual val networkModule: Module = module {
                     .dns( get() )
                     .addInterceptor( interceptor )
                     .addInterceptor( app.kreate.android.coil3.PictureHostBlocker )
+                    .addNetworkInterceptor( LiveSockets )
+                    .pingInterval( 10, TimeUnit.SECONDS ) // finds a dead connection also behind a VPN
                     .build()
     }
     single {
