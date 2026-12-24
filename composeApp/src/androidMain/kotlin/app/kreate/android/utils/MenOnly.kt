@@ -46,6 +46,8 @@ object MenOnly {
     /** Songs and singers this customer asked to block (KosherSafe portal), whatever [on] is. */
     private class Block( val id: String, val artists: List<String>, val titles: List<String> )
     @Volatile private var blocks: List<Block> = emptyList()
+    /** "Only these singers": every spelling of the singers that stay. Empty = everyone (the usual). */
+    @Volatile private var only: Set<String> = emptySet()
     @Volatile private var loadedAt = 0L
     @Volatile private var app: Context? = null
 
@@ -72,15 +74,19 @@ object MenOnly {
                     val extra = cur.getString( 1 ).orEmpty()
                         .split( ',' ).map { it.trim() }.filter { it.isNotEmpty() }
                     names = ( BUILT_IN + extra ).map { norm( it ) }.distinct()
-                    blocks = if( cur.columnCount > 2 ) parse( cur.getString( 2 ).orEmpty() ) else emptyList()
+                    val json = if( cur.columnCount > 2 ) cur.getString( 2 ).orEmpty() else ""
+                    blocks = parse( json )
+                    only = parseOnly( json )
                     return
                 }
             }
             on = false
             blocks = emptyList()
+            only = emptySet()
         } catch( e: Exception ) {
             on = false // no KosherSafe (or an older one): off
             blocks = emptyList()
+            only = emptySet()
         }
     }
 
@@ -90,6 +96,7 @@ object MenOnly {
         val o = JSONObject( json )
         return o.keys().asSequence().mapNotNull { k ->
             val b = o.optJSONObject( k ) ?: return@mapNotNull null
+            if( b.optString( "kind" ) == "only" ) return@mapNotNull null // see parseOnly
             fun words( vararg f: String ) = f.map { plain( b.optString( it ) ) }.filter { it.length > 1 }.distinct()
             val artists = words( "artist", "artist2" )
             if( b.optString( "kind" ) == "artist" )
@@ -99,6 +106,27 @@ object MenOnly {
                     .takeIf { it.id.isNotEmpty() || ( it.artists.isNotEmpty() && it.titles.isNotEmpty() ) }
         }.toList()
     }
+
+    /** The entries {"kind":"only","artist":..,"artist2":..}: the singers that stay on this phone. */
+    internal fun parseOnly( json: String ): Set<String> {
+        if( json.isBlank() ) return emptySet()
+        val o = JSONObject( json )
+        return o.keys().asSequence().mapNotNull { o.optJSONObject( it ) }
+            .filter { it.optString( "kind" ) == "only" }
+            .flatMap { sequenceOf( it.optString( "artist" ), it.optString( "artist2" ) ) }
+            .map { plain( it ) }.filter { it.length > 1 }.toSet()
+    }
+
+    private val BETWEEN_SINGERS = Regex( "[,;&/•|+]|\\sו-|\\s(?:and|x|feat\\.?|ft\\.?|with)\\s", RegexOption.IGNORE_CASE )
+    private val CHANNEL_WORDS = Regex( " (?:topic|official|official channel|הערוץ הרשמי|ערוץ רשמי)$" )
+
+    /**
+     * One of the singers of this song is one of [allowed]. The whole name has to match: "אפרת בן צור"
+     * is not "בן צור". The title is not asked, anybody can write a famous name there.
+     */
+    internal fun sungBy( artists: String?, allowed: Set<String> ): Boolean =
+        artists.orEmpty().split( BETWEEN_SINGERS )
+            .any { plain( it ).replace( CHANNEL_WORDS, "" ) in allowed }
 
     /** Letters and digits only, so "Song (Live)" and "Song - Live" read the same. */
     private fun plain( s: String ) =
@@ -148,6 +176,8 @@ object MenOnly {
     fun blocked( title: String?, artists: String?, id: String? = null ): Boolean {
         refreshIfOld()
         if( customerBlocked( id, title, artists ) ) return true
+        val stay = only
+        if( stay.isNotEmpty() && !sungBy( artists, stay ) ) return true
         if( !on ) return false
         val a = norm( artists.orEmpty() )
         val t = norm( title.orEmpty() )

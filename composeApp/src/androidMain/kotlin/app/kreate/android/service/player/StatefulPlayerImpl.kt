@@ -299,6 +299,10 @@ class StatefulPlayerImpl(private val player: ExoPlayer) :
                 // way is safer to implement, as it can live through changes in position.
                 relatedSongs.dropWhile { it.id == mediaItem.mediaId || it.id in currentQueue }
                             .fastMap( InnertubeSong::toMediaItem )
+                            // Music+: what is blocked on this phone doesn't enter the queue at all
+                            .filterNot {
+                                app.kreate.android.utils.MenOnly.blocked( it.mediaMetadata.title?.toString(), it.mediaMetadata.artist?.toString(), it.mediaId )
+                            }
                             .also {
                                 // Any call to [player] must happen on Main thread
                                 withContext( Dispatchers.Main ) {
